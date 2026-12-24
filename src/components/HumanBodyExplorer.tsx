@@ -2,7 +2,7 @@
 //  HumanBodyExplorer — open-anatomy-3d-react integration
 //  Real 147-structure model: orbit, zoom, click, male/female toggle
 // ============================================================
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef, type ReactNode } from 'react';
 import { AnatomyViewer } from 'open-anatomy-3d-react';
 import type { AnatomyStructure } from 'open-anatomy-3d';
 import 'open-anatomy-3d-react/styles.css';
@@ -169,15 +169,93 @@ const CLINICAL_DATA: Record<string, ClinicalInfo> = {
   },
 };
 
+// Clean inline SVG icons for body systems (replaces emojis)
+function SystemIcon({ system, size = 15 }: { system: string; size?: number }) {
+  const props = {
+    width: size,
+    height: size,
+    viewBox: '0 0 24 24',
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.9,
+    strokeLinecap: 'round' as const,
+    strokeLinejoin: 'round' as const,
+    className: 'hbe-sys-icon',
+    'aria-hidden': true as const,
+  };
+
+  switch (system) {
+    case 'joints':
+      return (
+        <svg {...props}>
+          <circle cx="9" cy="9" r="3" />
+          <circle cx="15" cy="15" r="3" />
+          <line x1="11.2" y1="11.2" x2="12.8" y2="12.8" />
+          <path d="M4 4l2.8 2.8M17.2 17.2L20 20" />
+        </svg>
+      );
+    case 'muscles':
+      return (
+        <svg {...props}>
+          <path d="M22 12h-4l-3 7-4-14-3 7H2" />
+        </svg>
+      );
+    case 'nerves':
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="5" r="2.5" />
+          <circle cx="6" cy="17" r="2.5" />
+          <circle cx="18" cy="17" r="2.5" />
+          <path d="M12 7.5V12m0 0l-4.5 3.3M12 12l4.5 3.3" />
+        </svg>
+      );
+    case 'organs':
+      return (
+        <svg {...props}>
+          <path d="M12 4v8" />
+          <path d="M12 10c-2-2-5-2-6.5 1C4 14 4 18 6 19.5c1.5 1 3.5.5 4.5-1V10" />
+          <path d="M12 10c2-2 5-2 6.5 1 1.5 3 1.5 7-.5 8.5-1.5 1-3.5.5-4.5-1V10" />
+        </svg>
+      );
+    case 'skeleton':
+      return (
+        <svg {...props}>
+          <line x1="12" y1="3" x2="12" y2="21" />
+          <path d="M7 7h10M6 11h12M7 15h10M8.5 19h7" />
+        </svg>
+      );
+    case 'skin':
+      return (
+        <svg {...props}>
+          <polygon points="12 3 2 8 12 13 22 8 12 3" />
+          <polyline points="2 12.5 12 17.5 22 12.5" />
+          <polyline points="2 17 12 22 22 17" />
+        </svg>
+      );
+    case 'vessels':
+      return (
+        <svg {...props}>
+          <path d="M12 2.7l5.6 6.2a7.5 7.5 0 1 1-11.2 0L12 2.7z" />
+        </svg>
+      );
+    default:
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="12" r="9" />
+        </svg>
+      );
+  }
+}
+
 // System display metadata
-const SYSTEM_META: Record<string, { label: string; color: string; icon: string }> = {
-  joints:   { label: 'Joints',         color: '#ff9a3c', icon: '🦴' },
-  muscles:  { label: 'Muscular',       color: '#b5463d', icon: '💪' },
-  nerves:   { label: 'Nervous',        color: '#a78bfa', icon: '🧠' },
-  organs:   { label: 'Organs',         color: '#38bdf8', icon: '🫁' },
-  skeleton: { label: 'Skeletal',       color: '#efe6d2', icon: '🦷' },
-  skin:     { label: 'Integumentary',  color: '#e9b596', icon: '🫀' },
-  vessels:  { label: 'Vascular',       color: '#c0392b', icon: '🩸' },
+const SYSTEM_META: Record<string, { label: string; color: string }> = {
+  joints:   { label: 'Joints',         color: '#ea580c' },
+  muscles:  { label: 'Muscular',       color: '#dc2626' },
+  nerves:   { label: 'Nervous',        color: '#7c3aed' },
+  organs:   { label: 'Organs',         color: '#0284c7' },
+  skeleton: { label: 'Skeletal',       color: '#64748b' },
+  skin:     { label: 'Integumentary',  color: '#c27b56' },
+  vessels:  { label: 'Vascular',       color: '#e11d48' },
 };
 
 // Which organ systems to show by default (hide muscles for performance on first load)
@@ -194,91 +272,88 @@ const DEFAULT_LAYERS = {
 type LayerKey = keyof typeof DEFAULT_LAYERS;
 
 // ================================================================
-//  Info panel
+//  Info panel (shared by desktop floating callout & mobile bottom sheet)
 // ================================================================
-function InfoPanel({
+function InfoContent({
   structure,
   selected,
   onDeselect,
+  headerAction,
 }: {
-  structure: AnatomyStructure | null;
+  structure: AnatomyStructure;
   selected: string | null;
   onDeselect: () => void;
+  headerAction?: ReactNode;
 }) {
   const clinical = selected ? CLINICAL_DATA[selected] ?? null : null;
-  const sysMeta = structure ? SYSTEM_META[structure.system] ?? null : null;
-
-  if (!structure) {
-    return (
-      <div className="hbe-info">
-        <div className="hbe-info-empty">
-          <div className="hbe-info-empty-icon">🩻</div>
-          <p>Click any structure on the 3D body to explore its anatomy and clinical details.</p>
-          <p style={{ fontSize: '0.68rem', color: '#1e3a4a', marginTop: 8 }}>
-            147 individually named structures including organs, blood vessels, bones, muscles & nerves.
-          </p>
-        </div>
-      </div>
-    );
-  }
+  const sysMeta = SYSTEM_META[structure.system] ?? null;
 
   return (
-    <div className="hbe-info">
-      <div className="hbe-info-card">
-        {sysMeta && (
+    <div className="hbe-info-card">
+      <div className="hbe-info-card-head">
+        {sysMeta ? (
           <div
             className="hbe-info-system-tag"
-            style={{ background: sysMeta.color + '22', color: sysMeta.color, border: `1px solid ${sysMeta.color}44` }}
+            style={{ background: sysMeta.color + '1c', color: sysMeta.color, border: `1px solid ${sysMeta.color}40` }}
           >
-            <span style={{ background: sysMeta.color, width: 8, height: 8, borderRadius: '50%', display: 'inline-block' }} />
-            {sysMeta.icon} {sysMeta.label} System
+            <SystemIcon system={structure.system} size={12} />
+            <span>{sysMeta.label} System</span>
           </div>
-        )}
-
-        <h2 className="hbe-info-name">{structure.label}</h2>
-        <p className="hbe-info-latin">
-          {clinical?.latin ?? structure.category}
-        </p>
-
-        {clinical ? (
-          <>
-            <div className="hbe-info-divider" />
-            <p className="hbe-info-section-label">Overview</p>
-            <p className="hbe-info-desc">{clinical.description}</p>
-
-            <div className="hbe-info-stats">
-              {clinical.stats.map((s) => (
-                <div key={s.label} className="hbe-stat">
-                  <span className="hbe-stat-value" style={{ color: sysMeta?.color ?? '#38bdf8' }}>
-                    {s.value}
-                  </span>
-                  <div className="hbe-stat-label">{s.label}</div>
-                </div>
-              ))}
-            </div>
-
-            <div className="hbe-info-divider" />
-            <p className="hbe-info-section-label">Key Clinical Facts</p>
-            <ul className="hbe-info-facts">
-              {clinical.facts.map((f, i) => <li key={i}>{f}</li>)}
-            </ul>
-          </>
-        ) : (
-          <>
-            <div className="hbe-info-divider" />
-            <p className="hbe-info-desc" style={{ color: '#475569', fontSize: '0.76rem' }}>
-              Category: <strong style={{ color: '#94a3b8' }}>{structure.category}</strong>
-            </p>
-            <p className="hbe-info-desc" style={{ color: '#475569', fontSize: '0.76rem' }}>
-              System: <strong style={{ color: '#94a3b8' }}>{structure.system}</strong>
-            </p>
-          </>
-        )}
-
-        <button className="hbe-info-deselect" onClick={onDeselect}>
-          ✕ Deselect
-        </button>
+        ) : <span />}
+        {headerAction}
       </div>
+
+      <h2 className="hbe-info-name">{structure.label}</h2>
+      <p className="hbe-info-latin">
+        {clinical?.latin ?? structure.category}
+      </p>
+
+      {clinical ? (
+        <>
+          <div className="hbe-info-divider" />
+          <p className="hbe-info-section-label">Overview</p>
+          <p className="hbe-info-desc">{clinical.description}</p>
+
+          <div className="hbe-info-stats">
+            {clinical.stats.map((s) => (
+              <div key={s.label} className="hbe-stat">
+                <span className="hbe-stat-value" style={{ color: sysMeta?.color ?? '#38bdf8' }}>
+                  {s.value}
+                </span>
+                <div className="hbe-stat-label">{s.label}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="hbe-info-divider" />
+          <p className="hbe-info-section-label">Key Clinical Facts</p>
+          <ul className="hbe-info-facts">
+            {clinical.facts.map((f, i) => <li key={i}>{f}</li>)}
+          </ul>
+        </>
+      ) : (
+        <>
+          <div className="hbe-info-divider" />
+          <div className="hbe-info-meta-grid">
+            <div className="hbe-meta-chip">
+              <span>Category</span>
+              <strong>{structure.category}</strong>
+            </div>
+            <div className="hbe-meta-chip">
+              <span>System</span>
+              <strong style={{ textTransform: 'capitalize' }}>{structure.system}</strong>
+            </div>
+          </div>
+        </>
+      )}
+
+      <button type="button" className="hbe-info-deselect" onClick={onDeselect}>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+        <span>Clear selection</span>
+      </button>
     </div>
   );
 }
@@ -291,11 +366,124 @@ export function HumanBodyExplorer() {
   const [layers, setLayers] = useState(DEFAULT_LAYERS);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [selectedStructure, setSelectedStructure] = useState<AnatomyStructure | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showMobileLayers, setShowMobileLayers] = useState(false);
+  const [showInfo, setShowInfo] = useState(false);
+  const [isMobileView, setIsMobileView] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 768 : false,
+  );
+  const [clickAnchor, setClickAnchor] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const viewerWrapRef = useRef<HTMLDivElement>(null);
+  const pointerTrackerRef = useRef<{ x: number; y: number; hitStructure: boolean }>({
+    x: 0,
+    y: 0,
+    hitStructure: false,
+  });
+
+  useEffect(() => {
+    const onResize = () => setIsMobileView(window.innerWidth <= 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const capturePointerPosition = useCallback((clientX: number, clientY: number) => {
+    pointerTrackerRef.current = { x: clientX, y: clientY, hitStructure: false };
+    const rect = viewerWrapRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setClickAnchor({
+      x: clientX - rect.left,
+      y: clientY - rect.top,
+      w: rect.width,
+      h: rect.height,
+    });
+  }, []);
+
+  const handleViewerPointerUp = useCallback((clientX: number, clientY: number) => {
+    const start = pointerTrackerRef.current;
+    const dx = clientX - start.x;
+    const dy = clientY - start.y;
+    const isClick = Math.hypot(dx, dy) < 6;
+    if (!isClick) return;
+
+    // Wait briefly so AnatomyViewer's onStructureClick can run and mark hitStructure = true
+    window.setTimeout(() => {
+      if (!pointerTrackerRef.current.hitStructure) {
+        setSelectedKey(null);
+        setSelectedStructure(null);
+        setShowInfo(false);
+      }
+    }, 60);
+  }, []);
 
   const handleStructureClick = useCallback((key: string, structure: AnatomyStructure) => {
-    setSelectedKey((prev) => (prev === key ? null : key));
+    pointerTrackerRef.current.hitStructure = true;
+    setSelectedKey((prev) => {
+      const next = prev === key ? null : key;
+      setShowInfo(Boolean(next));
+      return next;
+    });
     setSelectedStructure((prev) => (prev?.key === key ? null : structure));
   }, []);
+
+  const clearSelection = useCallback(() => {
+    setSelectedKey(null);
+    setSelectedStructure(null);
+    setShowInfo(false);
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    const next = !isFullscreen;
+    setIsFullscreen(next);
+    setShowMobileLayers(false);
+
+    // Best-effort native Fullscreen API (falls back smoothly to CSS fixed overlay on iOS Safari)
+    try {
+      if (next && pageRef.current?.requestFullscreen) {
+        await pageRef.current.requestFullscreen();
+      } else if (!next && document.fullscreenElement) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // CSS fullscreen overlay still works reliably
+    }
+  }, [isFullscreen]);
+
+  // Sync state if user exits native fullscreen via browser/hardware back button
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement && isFullscreen) {
+        setIsFullscreen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showInfo) {
+          setShowInfo(false);
+        } else if (showMobileLayers) {
+          setShowMobileLayers(false);
+        } else if (isFullscreen) {
+          setIsFullscreen(false);
+        }
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isFullscreen, showInfo, showMobileLayers]);
+
+  // Lock background page scroll while fullscreen overlay is active
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isFullscreen]);
 
   const toggleLayer = (key: LayerKey) => {
     setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -303,70 +491,185 @@ export function HumanBodyExplorer() {
 
   const layerSystems = Object.keys(DEFAULT_LAYERS) as LayerKey[];
 
+  // Compute clamped desktop floating callout position next to the clicked point
+  const getCalloutStyle = () => {
+    const cardW = 300;
+    const cardMaxH = 420;
+    const pad = 16;
+    const offset = 18;
+
+    if (!clickAnchor) {
+      return { top: 24, right: 20, maxHeight: 'calc(100% - 48px)' };
+    }
+
+    const { x, y, w, h } = clickAnchor;
+    let left = x + offset;
+    if (left + cardW > w - pad) {
+      left = x - cardW - offset;
+    }
+    left = Math.max(pad, Math.min(left, w - cardW - pad));
+
+    const maxAllowedH = Math.min(cardMaxH, Math.max(220, h - pad * 2));
+    let top = y - 36;
+    top = Math.max(pad, Math.min(top, h - maxAllowedH - pad));
+
+    return {
+      left: `${Math.round(left)}px`,
+      top: `${Math.round(top)}px`,
+      maxHeight: `${Math.round(maxAllowedH)}px`,
+    };
+  };
+
+  const useSheetMode = isMobileView || (isFullscreen && isMobileView);
+
   return (
-    <div className="hbe-page">
+    <div ref={pageRef} className={`hbe-page ${isFullscreen ? 'is-fullscreen' : ''}`}>
       {/* Top bar */}
       <div className="hbe-topbar">
         <div className="hbe-topbar-title">
-          <h1>Interactive 3D Human Body Atlas</h1>
-          <p>147 named structures · Click to explore · Drag to rotate · Scroll to zoom</p>
+          <h1>Interactive 3D Body Atlas</h1>
+          <p>147 structures · Tap any part for clinical details</p>
         </div>
 
         <div className="hbe-topbar-controls">
+          <div className="hbe-segmented" role="group" aria-label="Body model">
+            <button
+              type="button"
+              className={`hbe-seg-btn ${sex === 'male' ? 'active' : ''}`}
+              onClick={() => setSex('male')}
+            >
+              Male
+            </button>
+            <button
+              type="button"
+              className={`hbe-seg-btn ${sex === 'female' ? 'active' : ''}`}
+              onClick={() => setSex('female')}
+            >
+              Female
+            </button>
+          </div>
+
           <button
-            className={`hbe-ctrl-btn ${sex === 'male' ? 'active' : ''}`}
-            onClick={() => setSex('male')}
+            type="button"
+            className={`hbe-ctrl-btn hbe-layers-toggle-btn ${showMobileLayers ? 'active' : ''}`}
+            onClick={() => setShowMobileLayers((prev) => !prev)}
+            aria-label="Toggle body systems"
           >
-            Male model
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1">
+              <polygon points="12 2 2 7 12 12 22 7 12 2" />
+              <polyline points="2 17 12 22 22 17" />
+              <polyline points="2 12 12 17 22 12" />
+            </svg>
+            <span>Systems</span>
           </button>
+
           <button
-            className={`hbe-ctrl-btn ${sex === 'female' ? 'active' : ''}`}
-            onClick={() => setSex('female')}
+            type="button"
+            className={`hbe-ctrl-btn hbe-fullscreen-btn ${isFullscreen ? 'active' : ''}`}
+            onClick={toggleFullscreen}
+            aria-label={isFullscreen ? 'Exit full screen' : 'Enter full screen'}
           >
-            Female model
+            {isFullscreen ? (
+              <>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                  <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3" />
+                </svg>
+                <span>Exit</span>
+              </>
+            ) : (
+              <>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                  <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+                </svg>
+                <span>Full Screen</span>
+              </>
+            )}
           </button>
         </div>
       </div>
 
-      {/* Main 3-column layout */}
+      {/* Main layout */}
       <div className="hbe-main">
-        {/* Left: layer toggles */}
-        <div className="hbe-sidebar">
-          <div className="hbe-sidebar-label">Body Systems</div>
-          {layerSystems.map((sys) => {
-            const meta = SYSTEM_META[sys];
-            if (!meta) return null;
-            return (
-              <button
-                key={sys}
-                className={`hbe-sys-btn ${layers[sys] ? 'active' : ''}`}
-                style={layers[sys] ? { borderColor: meta.color + '66', color: meta.color } : {}}
-                onClick={() => toggleLayer(sys)}
-              >
-                <span
-                  className="hbe-sys-dot"
-                  style={{ background: layers[sys] ? meta.color : '#1e293b' }}
-                />
-                {meta.icon} {meta.label}
-              </button>
-            );
-          })}
+        {/* Dimmed backdrop when mobile/fullscreen systems drawer is open */}
+        {showMobileLayers && (
+          <div
+            className="hbe-drawer-backdrop"
+            onClick={() => setShowMobileLayers(false)}
+            aria-hidden="true"
+          />
+        )}
 
-          <div className="hbe-sidebar-sep" />
+        {/* Left: layer toggles (static sidebar on desktop, sleek slide-over drawer on mobile/fullscreen) */}
+        <aside className={`hbe-sidebar ${showMobileLayers ? 'drawer-open' : ''}`}>
+          <div className="hbe-sidebar-header-mobile">
+            <span className="hbe-sidebar-label">Body Systems</span>
+            <button
+              type="button"
+              className="hbe-drawer-close"
+              onClick={() => setShowMobileLayers(false)}
+              aria-label="Close systems panel"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
+          <div className="hbe-sidebar-label desktop-only">Body Systems</div>
+
+          <div className="hbe-sys-list">
+            {layerSystems.map((sys) => {
+              const meta = SYSTEM_META[sys];
+              if (!meta) return null;
+              const active = layers[sys];
+              return (
+                <button
+                  key={sys}
+                  type="button"
+                  className={`hbe-sys-btn ${active ? 'active' : ''}`}
+                  style={
+                    active
+                      ? { borderColor: meta.color + '55', color: meta.color, background: meta.color + '14' }
+                      : {}
+                  }
+                  onClick={() => toggleLayer(sys)}
+                >
+                  <SystemIcon system={sys} size={15} />
+                  <span className="hbe-sys-label">{meta.label}</span>
+                  <span
+                    className="hbe-sys-dot"
+                    style={{ background: active ? meta.color : 'rgba(255,255,255,0.12)' }}
+                  />
+                </button>
+              );
+            })}
+          </div>
 
           {selectedKey && (
-            <button
-              className="hbe-sys-btn"
-              onClick={() => { setSelectedKey(null); setSelectedStructure(null); }}
-              style={{ color: '#ef4444', fontSize: '0.7rem' }}
-            >
-              ✕ Clear selection
-            </button>
+            <>
+              <div className="hbe-sidebar-sep" />
+              <button
+                type="button"
+                className="hbe-clear-btn"
+                onClick={clearSelection}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+                <span>Clear selection</span>
+              </button>
+            </>
           )}
-        </div>
+        </aside>
 
-        {/* Centre: real 3D viewer */}
-        <div className="hbe-viewer-wrap">
+        {/* Centre: full-width 3D viewer */}
+        <div
+          ref={viewerWrapRef}
+          className="hbe-viewer-wrap"
+          onPointerDownCapture={(e) => capturePointerPosition(e.clientX, e.clientY)}
+          onPointerUpCapture={(e) => handleViewerPointerUp(e.clientX, e.clientY)}
+        >
           <AnatomyViewer
             sex={sex}
             layers={layers}
@@ -376,26 +679,140 @@ export function HumanBodyExplorer() {
             showLayerToggles={false}
             showRotateControl={true}
             showZoomControls={true}
-            hoverColor="#38bdf8"
+            hoverColor="#0284c7"
             highlightColor="#f59e0b"
             className="hbe-viewer-inner"
-            style={{ width: '100%', height: '100%', background: '#060d18' }}
+            style={{ width: '100%', height: '100%', background: '#ffffff' }}
           />
-        </div>
 
-        {/* Right: info panel */}
-        <InfoPanel
-          structure={selectedStructure}
-          selected={selectedKey}
-          onDeselect={() => { setSelectedKey(null); setSelectedStructure(null); }}
-        />
+          {/* Subtle anchor pulse dot at the clicked spot on desktop */}
+          {!useSheetMode && selectedStructure && showInfo && clickAnchor && (
+            <span
+              className="hbe-click-anchor-dot"
+              style={{ left: `${clickAnchor.x}px`, top: `${clickAnchor.y}px` }}
+              aria-hidden="true"
+            />
+          )}
+
+          {/* Desktop floating callout card positioned near the clicked structure */}
+          {!useSheetMode && selectedStructure && showInfo && (
+            <div
+              className="hbe-floating-callout"
+              style={getCalloutStyle()}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-label={`${selectedStructure.label} details`}
+            >
+              <InfoContent
+                structure={selectedStructure}
+                selected={selectedKey}
+                onDeselect={clearSelection}
+                headerAction={
+                  <button
+                    type="button"
+                    className="hbe-callout-close"
+                    onClick={() => setShowInfo(false)}
+                    aria-label="Close details"
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                      <line x1="6" y1="6" x2="18" y2="18" />
+                    </svg>
+                  </button>
+                }
+              />
+            </div>
+          )}
+
+          {/* Floating quick Full Screen button on mobile when not fullscreen */}
+          {!isFullscreen && (
+            <button
+              type="button"
+              className="hbe-floating-fs-btn"
+              onClick={toggleFullscreen}
+              aria-label="Open 3D Atlas in full screen"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+              </svg>
+              <span>Full Screen</span>
+            </button>
+          )}
+
+          {/* Subtle bottom hint when nothing is selected */}
+          {!selectedStructure && (
+            <div className="hbe-fs-hint">
+              {isMobileView
+                ? 'Pinch to zoom · Drag to rotate · Tap any part'
+                : 'Click any structure for details · Drag to rotate · Scroll to zoom'}
+            </div>
+          )}
+
+          {/* Quick pill to reopen info if dismissed while a part is still selected */}
+          {selectedStructure && !showInfo && (
+            <button
+              type="button"
+              className="hbe-reopen-info-btn"
+              onClick={() => setShowInfo(true)}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="16" x2="12" y2="12" />
+                <line x1="12" y1="8" x2="12.01" y2="8" />
+              </svg>
+              <span>{selectedStructure.label}</span>
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* Mobile Bottom Sheet Popup for selected structure info */}
+      {useSheetMode && selectedStructure && showInfo && (
+        <div
+          className="hbe-popup-backdrop"
+          onClick={() => setShowInfo(false)}
+          role="presentation"
+        >
+          <div
+            className="hbe-popup-sheet"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${selectedStructure.label} details`}
+          >
+            <div className="hbe-popup-handle" aria-hidden="true" />
+            <div className="hbe-popup-scroll">
+              <InfoContent
+                structure={selectedStructure}
+                selected={selectedKey}
+                onDeselect={clearSelection}
+                headerAction={
+                  <button
+                    type="button"
+                    className="hbe-callout-close"
+                    onClick={() => setShowInfo(false)}
+                    aria-label="Close details"
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
+                      <line x1="18" y1="6" x2="6" y2="18" />
+                      <line x1="6" y1="6" x2="18" y2="18" />
+                    </svg>
+                  </button>
+                }
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Attribution required by CC BY 4.0 */}
-      <div className="hbe-attribution">
-        Anatomy: BodyParts3D © The Database Center for Life Science (CC BY 4.0); female organs: Human Reference Atlas, HuBMAP (CC BY 4.0);
-        female body: MakeHuman (CC0). Adapted by open-anatomy-3d (MIT). Educational use only — not a clinical diagnostic tool.
-      </div>
+      {!isFullscreen && (
+        <div className="hbe-attribution">
+          Anatomy: BodyParts3D © The Database Center for Life Science (CC BY 4.0); female organs: Human Reference Atlas, HuBMAP (CC BY 4.0);
+          female body: MakeHuman (CC0). Adapted by open-anatomy-3d (MIT). Educational use only — not a clinical diagnostic tool.
+        </div>
+      )}
     </div>
   );
 }

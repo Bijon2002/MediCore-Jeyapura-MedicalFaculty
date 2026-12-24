@@ -533,16 +533,7 @@ function App() {
           ) : route.type === 'policy' ? (
             <PolicyPage type={route.policyType} />
           ) : route.type === 'body-atlas' ? (
-            unlockedPreviews['body-atlas'] ? (
-              <HumanBodyExplorer />
-            ) : (
-              <ComingSoonPage
-                type="3d-atlas"
-                onNavigateHome={navigateToHome}
-                onNavigateToArticles={navigateToArticles}
-                onNavigateToQuizzes={navigateToQuizzes}
-              />
-            )
+            <HumanBodyExplorer />
           ) : route.type === 'login' ? (
             <Login
               onLoginSuccess={handleLoginSuccess}

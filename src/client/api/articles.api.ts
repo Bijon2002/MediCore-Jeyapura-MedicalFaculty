@@ -1,4 +1,5 @@
 import { supabase } from '../../lib/supabase';
+import { ApiCache } from '../utils/api-cache';
 import type {
   Article,
   ArticleListResponse,
@@ -8,8 +9,7 @@ import type {
 } from '../types/article.types';
 
 export class ArticlesApiClient {
-  private static cache = new Map<string, { data: ArticleListResponse; timestamp: number }>();
-  private static CACHE_TTL = 30000; // 30 seconds
+  private static cache = new ApiCache('articles', 5 * 60 * 1000); // 5 minutes
   private static FEATURED_ARTICLE_STORAGE_KEY = 'medcore_featured_article_id';
 
   // Clear legacy local storage key so devices do not mask database state
@@ -66,9 +66,9 @@ export class ArticlesApiClient {
     _token?: string,
   ): Promise<ArticleListResponse> {
     const cacheKey = JSON.stringify(params || {});
-    const cached = this.cache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < this.CACHE_TTL) {
-      return cached.data;
+    const cached = this.cache.get<ArticleListResponse>(cacheKey);
+    if (cached) {
+      return cached;
     }
 
     const page = params?.page ? Number(params.page) : 1;
@@ -102,7 +102,6 @@ export class ArticlesApiClient {
     if (error) {
       throw new Error(error.message);
     }
-    this.clearCache();
 
     const total = count || 0;
     const totalPages = Math.ceil(total / limit);
@@ -121,7 +120,7 @@ export class ArticlesApiClient {
       },
     };
 
-    this.cache.set(cacheKey, { data: result, timestamp: Date.now() });
+    this.cache.set(cacheKey, result);
     return result;
   }
 
@@ -142,9 +141,15 @@ export class ArticlesApiClient {
     slug: string,
     _token?: string,
   ): Promise<Article> {
+    const cacheKey = `slug_${slug}`;
+    const cached = this.cache.get<Article>(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
     const { data, error } = await supabase
       .from('articles')
-      .select('*, author:profiles!author_id(*), subject:subjects(*), topic:topics(*)')
+      .select('id, title, slug, content, summary, featured_image_url, status, author_id, subject_id, topic_id, created_at, updated_at, author:profiles!author_id(id, first_name, last_name, avatar_url), subject:subjects(id, title, slug), topic:topics(id, title, slug)')
       .eq('slug', slug)
       .single();
 
@@ -152,8 +157,9 @@ export class ArticlesApiClient {
       throw new Error(error?.message || 'Article not found');
     }
 
-    this.clearCache();
-    return this.normalizeArticle(data as unknown as Record<string, unknown>);
+    const normalized = this.normalizeArticle(data as unknown as Record<string, unknown>);
+    this.cache.set(cacheKey, normalized);
+    return normalized;
   }
 
   /**
@@ -163,9 +169,15 @@ export class ArticlesApiClient {
     id: string,
     _token?: string,
   ): Promise<Article> {
+    const cacheKey = `id_${id}`;
+    const cached = this.cache.get<Article>(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
     const { data, error } = await supabase
       .from('articles')
-      .select('*, author:profiles!author_id(*), subject:subjects(*), topic:topics(*)')
+      .select('id, title, slug, content, summary, featured_image_url, status, author_id, subject_id, topic_id, created_at, updated_at, author:profiles!author_id(id, first_name, last_name, avatar_url), subject:subjects(id, title, slug), topic:topics(id, title, slug)')
       .eq('id', id)
       .single();
 
@@ -173,8 +185,9 @@ export class ArticlesApiClient {
       throw new Error(error?.message || 'Article not found');
     }
 
-    this.clearCache();
-    return this.normalizeArticle(data as unknown as Record<string, unknown>);
+    const normalized = this.normalizeArticle(data as unknown as Record<string, unknown>);
+    this.cache.set(cacheKey, normalized);
+    return normalized;
   }
 
   /**

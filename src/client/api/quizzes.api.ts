@@ -1,4 +1,5 @@
 import { supabase } from '../../lib/supabase';
+import { ApiCache } from '../utils/api-cache';
 import type {
   Quiz,
   CreateQuizInput,
@@ -9,8 +10,7 @@ import type {
 } from '../types/quiz.types';
 
 export class QuizzesApiClient {
-  private static cache: { data: Quiz[]; timestamp: number } | null = null;
-  private static CACHE_TTL = 30000; // 30 seconds
+  private static cache = new ApiCache('quizzes', 5 * 60 * 1000); // 5 minutes
 
   // Clear legacy local storage key so devices do not mask database state
   static {
@@ -25,13 +25,16 @@ export class QuizzesApiClient {
    * Retrieves quizzes from Supabase.
    */
   static async getQuizzes(_token?: string): Promise<Quiz[]> {
-    if (this.cache && Date.now() - this.cache.timestamp < this.CACHE_TTL) {
-      return this.cache.data;
+    const cached = this.cache.get<Quiz[]>('list');
+    if (cached) {
+      return cached;
     }
 
+    // Fetch lightweight list metadata + question IDs (for count) instead of downloading
+    // every question prompt, explanation, and option row on every list page load.
     const { data, error } = await supabase
       .from('quizzes')
-      .select('*, subject:subjects(id, title), topic:topics(id, title), questions:quiz_questions(*, options:quiz_options(*))')
+      .select('id, title, description, subject_id, topic_id, is_published, created_by_id, created_at, updated_at, subject:subjects(id, title), topic:topics(id, title), questions:quiz_questions(id)')
       .order('created_at', { ascending: false });
 
     if (error) {
@@ -53,23 +56,19 @@ export class QuizzesApiClient {
         topic: q.topic ? { id: q.topic.id, title: q.topic.title } : null,
         questions: (q.questions || []).map((quest: any) => ({
           id: quest.id,
-          question: quest.question,
-          explanation: quest.explanation,
-          orderIndex: quest.order_index,
-          options: (quest.options || []).map((opt: any) => ({
-            id: opt.id,
-            optionText: opt.option_text,
-            orderIndex: opt.order_index,
-          })),
+          question: quest.question || '',
+          explanation: quest.explanation || null,
+          orderIndex: quest.order_index ?? 0,
+          options: [],
         })),
       }));
 
-    this.cache = { data: result, timestamp: Date.now() };
+    this.cache.set('list', result);
     return result;
   }
 
   static clearCache(): void {
-    this.cache = null;
+    this.cache.clear();
   }
 
   /**

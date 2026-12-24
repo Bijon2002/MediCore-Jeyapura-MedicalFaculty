@@ -81,8 +81,33 @@ export const Home: React.FC<HomeProps> = ({
   // Activate scroll-reveal animations across sections & cards
   useScrollReveal(loading);
 
-  // Fetch live database counts directly from Supabase for the stats strip
-  const fetchStatsCounts = useCallback(async () => {
+  // Fetch database counts (cached in localStorage for 10 minutes to minimize Supabase egress)
+  const fetchStatsCounts = useCallback(async (forceRefresh = false) => {
+    const STATS_CACHE_KEY = 'medcore_home_stats_cache';
+    const STATS_TTL_MS = 10 * 60 * 1000;
+
+    if (!forceRefresh && typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem(STATS_CACHE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Date.now() - parsed.timestamp < STATS_TTL_MS) {
+            setCounts({
+              topics: parsed.topics,
+              subjects: parsed.subjects,
+              articles: parsed.articles,
+            });
+            if (typeof parsed.profiles === 'number') {
+              setUserCount(parsed.profiles);
+            }
+            return;
+          }
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+
     try {
       const [topicsRes, subjectsRes, articlesRes, profilesRes] = await Promise.allSettled([
         supabase.from('topics').select('id', { count: 'exact', head: true }),
@@ -105,43 +130,42 @@ export const Home: React.FC<HomeProps> = ({
       if (profilesCount !== null) {
         setUserCount(profilesCount);
       }
+
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(
+            STATS_CACHE_KEY,
+            JSON.stringify({
+              topics: topicsCount,
+              subjects: subjectsCount,
+              articles: articlesCount,
+              profiles: profilesCount,
+              timestamp: Date.now(),
+            }),
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
     } catch (err) {
       console.warn('Failed to fetch exact database stats for stats strip:', err);
     }
   }, []);
 
-  // Listen to Supabase Realtime updates & window events to keep stats strip 100% in sync with DB
+  // Refresh stats only on initial load (cached) or explicit in-app content mutations
+  // (Removed continuous Realtime subscriptions and tab-focus polling to save Supabase Free Plan egress)
   useEffect(() => {
-    fetchStatsCounts();
+    fetchStatsCounts(false);
 
-    const statsChannel = supabase
-      .channel('medcore-home-stats-strip-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'topics' }, () => {
-        fetchStatsCounts();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'subjects' }, () => {
-        fetchStatsCounts();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'articles' }, () => {
-        fetchStatsCounts();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => {
-        fetchStatsCounts();
-      })
-      .subscribe();
-
-    const handleStatsRefresh = () => fetchStatsCounts();
+    const handleStatsRefresh = () => fetchStatsCounts(true);
     window.addEventListener('medcore:articles-updated', handleStatsRefresh);
     window.addEventListener('medcore:subjects-updated', handleStatsRefresh);
     window.addEventListener('medcore:topics-updated', handleStatsRefresh);
-    window.addEventListener('focus', handleStatsRefresh);
 
     return () => {
-      supabase.removeChannel(statsChannel);
       window.removeEventListener('medcore:articles-updated', handleStatsRefresh);
       window.removeEventListener('medcore:subjects-updated', handleStatsRefresh);
       window.removeEventListener('medcore:topics-updated', handleStatsRefresh);
-      window.removeEventListener('focus', handleStatsRefresh);
     };
   }, [fetchStatsCounts]);
 

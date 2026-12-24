@@ -1,4 +1,5 @@
 import { supabase } from '../../lib/supabase';
+import { ApiCache } from '../utils/api-cache';
 import type {
   Subject,
   SubjectListResponse,
@@ -8,8 +9,7 @@ import type {
 } from '../types/subject.types';
 
 export class SubjectsApiClient {
-  private static cache = new Map<string, { data: SubjectListResponse; timestamp: number }>();
-  private static CACHE_TTL = 45000; // 45 seconds
+  private static cache = new ApiCache('subjects', 10 * 60 * 1000); // 10 minutes
 
   private static normalizeSubject(raw: Record<string, unknown>): Subject {
     return {
@@ -30,9 +30,9 @@ export class SubjectsApiClient {
     _token?: string,
   ): Promise<SubjectListResponse> {
     const cacheKey = JSON.stringify(params || {});
-    const cached = this.cache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < this.CACHE_TTL) {
-      return cached.data;
+    const cached = this.cache.get<SubjectListResponse>(cacheKey);
+    if (cached) {
+      return cached;
     }
 
     const page = params?.page ? Number(params.page) : 1;
@@ -42,7 +42,7 @@ export class SubjectsApiClient {
 
     let query = supabase
       .from('subjects')
-      .select('*, topics(*)', { count: 'exact' });
+      .select('id, title, slug, description, notes, icon_url, order_index, created_at, updated_at, topics(id, title, slug, order_index)', { count: 'exact' });
 
     if (params?.search) {
       query = query.ilike('title', `%${params.search}%`);
@@ -54,7 +54,6 @@ export class SubjectsApiClient {
     if (error) {
       throw new Error(error.message);
     }
-    this.clearCache();
 
     const total = count || 0;
     const totalPages = Math.ceil(total / limit);
@@ -69,7 +68,7 @@ export class SubjectsApiClient {
       },
     };
 
-    this.cache.set(cacheKey, { data: result, timestamp: Date.now() });
+    this.cache.set(cacheKey, result);
     return result;
   }
 
@@ -90,9 +89,15 @@ export class SubjectsApiClient {
     slug: string,
     _token?: string,
   ): Promise<Subject> {
+    const cacheKey = `slug_${slug}`;
+    const cached = this.cache.get<Subject>(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
     const { data, error } = await supabase
       .from('subjects')
-      .select('*, topics(*)')
+      .select('id, title, slug, description, notes, icon_url, order_index, created_at, updated_at, topics(id, title, slug, order_index)')
       .eq('slug', slug)
       .single();
 
@@ -100,8 +105,9 @@ export class SubjectsApiClient {
       throw new Error(error?.message || 'Subject not found');
     }
 
-    this.clearCache();
-    return this.normalizeSubject(data as Record<string, unknown>);
+    const normalized = this.normalizeSubject(data as Record<string, unknown>);
+    this.cache.set(cacheKey, normalized);
+    return normalized;
   }
 
   /**
@@ -111,9 +117,15 @@ export class SubjectsApiClient {
     id: string,
     _token?: string,
   ): Promise<Subject> {
+    const cacheKey = `id_${id}`;
+    const cached = this.cache.get<Subject>(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
     const { data, error } = await supabase
       .from('subjects')
-      .select('*, topics(*)')
+      .select('id, title, slug, description, notes, icon_url, order_index, created_at, updated_at, topics(id, title, slug, order_index)')
       .eq('id', id)
       .single();
 
@@ -121,8 +133,9 @@ export class SubjectsApiClient {
       throw new Error(error?.message || 'Subject not found');
     }
 
-    this.clearCache();
-    return this.normalizeSubject(data as Record<string, unknown>);
+    const normalized = this.normalizeSubject(data as Record<string, unknown>);
+    this.cache.set(cacheKey, normalized);
+    return normalized;
   }
 
   /**

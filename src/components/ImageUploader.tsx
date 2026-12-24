@@ -1,4 +1,5 @@
 import React, { useState, useRef } from 'react';
+import { supabase } from '../lib/supabase';
 import './ImageUploader.css';
 
 export interface ImageUploaderProps {
@@ -10,13 +11,94 @@ export interface ImageUploaderProps {
   maxSizeMb?: number;
 }
 
+const STORAGE_BUCKET = 'media';
+
+/**
+ * Compresses and resizes an image client-side to WebP (with JPEG fallback)
+ * to minimize storage and egress bandwidth.
+ */
+async function compressImage(
+  file: File,
+  maxWidth: number,
+  maxHeight: number,
+  quality = 0.78,
+): Promise<{ blob: Blob; ext: string; contentType: string }> {
+  // SVGs and animated GIFs should not be re-encoded through canvas
+  if (file.type === 'image/svg+xml' || file.type === 'image/gif') {
+    const ext = file.type === 'image/svg+xml' ? 'svg' : 'gif';
+    return { blob: file, ext, contentType: file.type };
+  }
+
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      let { width, height } = img;
+      const ratio = Math.min(maxWidth / width, maxHeight / height, 1);
+      width = Math.max(1, Math.round(width * ratio));
+      height = Math.max(1, Math.round(height * ratio));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Could not initialize image compressor'));
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+
+      canvas.toBlob(
+        (webpBlob) => {
+          if (webpBlob) {
+            resolve({ blob: webpBlob, ext: 'webp', contentType: 'image/webp' });
+          } else {
+            canvas.toBlob(
+              (jpegBlob) => {
+                if (jpegBlob) {
+                  resolve({ blob: jpegBlob, ext: 'jpg', contentType: 'image/jpeg' });
+                } else {
+                  reject(new Error('Image compression failed'));
+                }
+              },
+              'image/jpeg',
+              quality,
+            );
+          }
+        },
+        'image/webp',
+        quality,
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Failed to load image for compression'));
+    };
+    img.src = objectUrl;
+  });
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const result = e.target?.result as string;
+      if (result) resolve(result);
+      else reject(new Error('Failed to convert image'));
+    };
+    reader.onerror = () => reject(new Error('Failed to read compressed image'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 export const ImageUploader: React.FC<ImageUploaderProps> = ({
   value = '',
   onChange,
   label = 'Featured Image',
-  helpText = 'Supports PNG, JPG, WEBP, GIF (Max 8MB). Drag and drop or browse from your device.',
+  helpText = 'Images are auto-compressed to WebP. Supports PNG, JPG, WEBP, GIF (Max 5MB).',
   variant = 'banner',
-  maxSizeMb = 8,
+  maxSizeMb = 5,
 }) => {
   const [isDragging, setIsDragging] = useState(false);
   const [showUrlFallback, setShowUrlFallback] = useState(false);
@@ -24,7 +106,9 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
   const [isProcessing, setIsProcessing] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const handleProcessFile = (file: File) => {
+  const isAvatar = variant === 'avatar';
+
+  const handleProcessFile = async (file: File) => {
     setErrorMessage(null);
 
     // Validate type
@@ -41,19 +125,51 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
 
     setIsProcessing(true);
 
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const dataUrl = e.target?.result as string;
-      if (dataUrl) {
-        onChange(dataUrl);
+    try {
+      const maxWidth = isAvatar ? 320 : 1200;
+      const maxHeight = isAvatar ? 320 : 675;
+      const quality = isAvatar ? 0.8 : 0.78;
+
+      const { blob, ext, contentType } = await compressImage(file, maxWidth, maxHeight, quality);
+
+      // 1. Try uploading to Supabase Storage bucket ("media") to avoid storing base64 in Postgres
+      const folder = isAvatar ? 'avatars' : 'banners';
+      const filePath = `${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from(STORAGE_BUCKET)
+        .upload(filePath, blob, {
+          contentType,
+          cacheControl: '31536000', // 1 year browser & CDN cache!
+          upsert: false,
+        });
+
+      if (!uploadError) {
+        const { data: publicUrlData } = supabase.storage
+          .from(STORAGE_BUCKET)
+          .getPublicUrl(filePath);
+        if (publicUrlData?.publicUrl) {
+          onChange(publicUrlData.publicUrl);
+          return;
+        }
       }
+
+      // 2. Fallback: heavily compressed base64 only if Storage bucket isn't configured yet
+      // Keep fallback strictly small (<= 150KB) to protect database egress
+      if (blob.size > 150 * 1024) {
+        setErrorMessage(
+          'Compressed image is still over 150KB and Supabase Storage bucket "media" is unavailable. Please paste an image web link or create the public "media" bucket in Supabase Storage.',
+        );
+        return;
+      }
+
+      const dataUrl = await blobToDataUrl(blob);
+      onChange(dataUrl);
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Failed to process image file. Please try another image.');
+    } finally {
       setIsProcessing(false);
-    };
-    reader.onerror = () => {
-      setErrorMessage('Failed to read image file. Please try another image.');
-      setIsProcessing(false);
-    };
-    reader.readAsDataURL(file);
+    }
   };
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -89,8 +205,6 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({
     }
     setErrorMessage(null);
   };
-
-  const isAvatar = variant === 'avatar';
 
   return (
     <div className={`medcore-image-uploader ${isAvatar ? 'uploader-avatar' : 'uploader-banner'}`}>

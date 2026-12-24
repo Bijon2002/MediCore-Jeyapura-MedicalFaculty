@@ -251,7 +251,7 @@ export const SubjectManagement: React.FC<SubjectManagementProps> = ({
             .replace(/^-|-$/g, ''),
         description: subjectForm.description.trim() || undefined,
         notes: subjectForm.notes.trim() || undefined,
-        iconUrl: subjectForm.iconUrl || undefined,
+        iconUrl: subjectForm.iconUrl.trim() || null,
         orderIndex: subjectForm.orderIndex,
       };
 

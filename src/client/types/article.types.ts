@@ -48,7 +48,7 @@ export interface CreateArticleInput {
   title: string;
   content: string;
   summary?: string;
-  featuredImageUrl?: string;
+  featuredImageUrl?: string | null;
   isFeatured?: boolean;
   status?: ArticleStatus;
   type?: ArticleType;
@@ -61,7 +61,7 @@ export interface UpdateArticleInput {
   title?: string;
   content?: string;
   summary?: string;
-  featuredImageUrl?: string;
+  featuredImageUrl?: string | null;
   isFeatured?: boolean;
   status?: ArticleStatus;
   type?: ArticleType;

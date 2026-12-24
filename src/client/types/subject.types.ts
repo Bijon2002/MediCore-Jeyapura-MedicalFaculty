@@ -33,7 +33,7 @@ export interface CreateSubjectInput {
   slug?: string;
   description?: string;
   notes?: string;
-  iconUrl?: string;
+  iconUrl?: string | null;
   orderIndex?: number;
 }
 
@@ -42,7 +42,7 @@ export interface UpdateSubjectInput {
   slug?: string;
   description?: string;
   notes?: string;
-  iconUrl?: string;
+  iconUrl?: string | null;
   orderIndex?: number;
 }
 
